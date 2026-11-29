@@ -1,0 +1,35 @@
+# src/thought_record/flows/thought_record.toml
+# Default thought-record flow. Edit freely — this file is data, not code.
+
+[[section]]
+key = "situation"
+question = "What triggered this uncomfortable feeling?"
+hint = "Where were you? What happened? Who was involved?"
+multiline = true
+
+[[section]]
+key = "automatic_thoughts"
+question = "What went through your mind at that moment?"
+hint = "The first thought that came up — write it as you would say it to yourself."
+multiline = true
+
+[[section]]
+key = "emotions"
+question = "What emotions do you feel right now, and how strong are they (0-100)?"
+
+[[section]]
+key = "evidence_for"
+question = "What facts or experiences support this thought?"
+multiline = true
+
+[[section]]
+key = "evidence_against"
+question = "What facts or past experiences go against it?"
+multiline = true
+
+[[section]]
+key = "balanced_thought"
+question = "Given all of the above, what would a more balanced thought be?"
+hint = "Something you could actually believe, not just positive thinking."
+multiline = true
+llm_suggest = true   # phase 3: offer an LLM-suggested rephrasing after the answer
