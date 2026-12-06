@@ -1,1 +1,1 @@
-"""Entry CRUD on disk, ID resolution, search (stub — implemented in v0.1)."""
+"""Entry CRUD on disk, ID resolution, search (stub — implemented in v0.2)."""
