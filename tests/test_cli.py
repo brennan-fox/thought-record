@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 import thought_record
+from thought_record import prompts
 from thought_record.cli import app
 from thought_record.storage import create_entry
 
@@ -134,3 +135,56 @@ def test_search_no_match_exits_1(entries) -> None:
 def test_missing_argument_is_usage_error_exit_2(entries) -> None:
     result = runner.invoke(app, ["show"])
     assert result.exit_code == 2
+
+
+def _no_nano(monkeypatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+
+
+def test_resolve_editor_prefers_editor_env_over_nano(monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "vim")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/nano" if name == "nano" else None)
+    assert prompts.resolve_editor() == "vim"
+
+
+def test_resolve_editor_falls_back_to_nano_on_path(monkeypatch) -> None:
+    monkeypatch.delenv("EDITOR", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/nano" if name == "nano" else None)
+    assert prompts.resolve_editor() == "/usr/bin/nano"
+
+
+def test_resolve_editor_empty_editor_env_falls_back_to_nano(monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/nano" if name == "nano" else None)
+    assert prompts.resolve_editor() == "/usr/bin/nano"
+
+
+def test_resolve_editor_without_editor_or_nano_raises(monkeypatch) -> None:
+    monkeypatch.delenv("EDITOR", raising=False)
+    _no_nano(monkeypatch)
+    with pytest.raises(prompts.EditorNotFoundError, match=re.escape("set $EDITOR or install nano")):
+        prompts.resolve_editor()
+
+
+def test_launch_editor_without_editor_stderr_and_exit_1(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("EDITOR", raising=False)
+    _no_nano(monkeypatch)
+    target = tmp_path / "entry.md"
+    target.write_text("x", encoding="utf-8")
+    assert prompts.launch_editor(target) == 1
+    assert "set $EDITOR or install nano" in capsys.readouterr().err
+
+
+def test_launch_editor_spawns_resolved_editor_on_path(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("EDITOR", "myedit")
+    calls = []
+
+    def fake_run(cmd):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    target = tmp_path / "entry.md"
+    target.write_text("x", encoding="utf-8")
+    assert prompts.launch_editor(target) == 0
+    assert calls == [["myedit", str(target)]]
