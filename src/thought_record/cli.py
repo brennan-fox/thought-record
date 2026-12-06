@@ -13,8 +13,8 @@ def _version_callback(value: bool) -> None:
 
 @app.callback()
 def main(
-    version: bool = typer.Option(
-        False,
+    version: bool | None = typer.Option(
+        None,
         "--version",
         callback=_version_callback,
         is_eager=True,

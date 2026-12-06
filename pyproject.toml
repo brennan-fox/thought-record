@@ -22,6 +22,7 @@ thought-record = "thought_record.cli:app"
 
 [dependency-groups]
 dev = [
+    "pyyaml>=6.0",
     "pytest>=8.0",
     "ruff>=0.6",
 ]

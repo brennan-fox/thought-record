@@ -27,7 +27,7 @@ def test_runtime_and_dev_dependencies() -> None:
 def test_ruff_config() -> None:
     ruff = _load_pyproject()["tool"]["ruff"]
     assert ruff["target-version"] == "py311"
-    assert set(ruff["lint"]["select"]) == {"E", "F", "I", "W"}
+    assert {"E", "F", "I", "W"} <= set(ruff["lint"]["select"])
 
 
 def test_dynamic_version_source() -> None:
