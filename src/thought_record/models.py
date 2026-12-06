@@ -77,7 +77,7 @@ def assemble(entry: Entry) -> str:
     """Assemble the full Markdown document: frontmatter + one section per key."""
     parts = [frontmatter(entry), ""]
     for key, text in entry.sections.items():
-        heading = SECTION_HEADINGS.get(key, key.replace("_", " ").capitalize())
+        heading = SECTION_HEADINGS.get(key, key.replace("_", " "))
         parts.extend([f"## {heading}", text, ""])
     return "\n".join(parts).rstrip() + "\n"
 
@@ -87,7 +87,10 @@ def parse(markdown: str) -> Entry:
     text = markdown.strip()
     if not text.startswith("---"):
         raise ValueError("missing frontmatter block")
-    end = text.index("\n---", 3)
+    try:
+        end = text.index("\n---", 3)
+    except ValueError:
+        raise ValueError("unterminated frontmatter block") from None
     meta = parse_frontmatter(text[: end + 4])
     body = text[end + 4 :]
     sections: dict[str, str] = {}
@@ -98,7 +101,7 @@ def parse(markdown: str) -> Entry:
             if key is not None:
                 sections[key] = "\n".join(lines).strip()
             heading = line[3:].strip()
-            key = _HEADING_TO_KEY.get(heading, heading.lower().replace(" ", "_"))
+            key = _HEADING_TO_KEY.get(heading, heading.replace(" ", "_"))
             lines = []
         elif key is not None:
             lines.append(line)

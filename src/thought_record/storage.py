@@ -114,7 +114,8 @@ def get_entry(query: str) -> Entry:
 
 
 def save_entry(entry: Entry) -> Path:
-    """Overwrite an existing entry's file (used by edit)."""
+    """Overwrite an existing entry's file (used by edit); bumps `updated`."""
+    entry.updated = datetime.now()
     path = entry_path(entry.id)
     path.write_text(assemble(entry), encoding="utf-8")
     return path
@@ -122,7 +123,7 @@ def save_entry(entry: Entry) -> Path:
 
 def list_entries(limit: int = DEFAULT_LIMIT) -> list[Entry]:
     """All entries, newest first; limit 0 means all."""
-    entries = [_read(path) for path in _index().values()]
+    entries = [_read(path) for path in _all_paths()]
     entries.sort(key=lambda e: e.id, reverse=True)
     return entries if limit <= 0 else entries[:limit]
 

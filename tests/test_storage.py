@@ -125,7 +125,9 @@ def test_save_entry_overwrites_file(entries) -> None:
     entry = create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
     entry.sections["balanced_thought"] = "Edited."
     save_entry(entry)
-    assert get_entry(entry.id).sections["balanced_thought"] == "Edited."
+    saved = get_entry(entry.id)
+    assert saved.sections["balanced_thought"] == "Edited."
+    assert saved.updated > entry.created
 
 
 def test_list_entries_newest_first_and_limit(entries) -> None:

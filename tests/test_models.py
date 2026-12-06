@@ -1,5 +1,7 @@
 from datetime import datetime
 
+import pytest
+
 from thought_record.models import Entry, assemble, frontmatter, parse, parse_frontmatter
 
 
@@ -92,3 +94,14 @@ def test_parse_handles_multiline_section_body() -> None:
     parsed = parse(assemble(entry))
     assert parsed.sections["evidence_for"] == "Line one.\nLine two."
     assert parsed == entry
+
+
+def test_parse_unterminated_frontmatter_raises() -> None:
+    with pytest.raises(ValueError, match="unterminated frontmatter block"):
+        parse("---\nid: 20260714-143022\ntitle: No closing fence\n")
+
+
+def test_unknown_section_key_round_trips() -> None:
+    entry = _sample_entry()
+    entry.sections["custom_notes"] = "Free-form."
+    assert parse(assemble(entry)) == entry
