@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 import thought_record
-from thought_record import prompts
+from thought_record import models, prompts
 from thought_record.cli import app
 from thought_record.storage import create_entry
 
@@ -188,3 +188,140 @@ def test_launch_editor_spawns_resolved_editor_on_path(monkeypatch, tmp_path) -> 
     target.write_text("x", encoding="utf-8")
     assert prompts.launch_editor(target) == 0
     assert calls == [["myedit", str(target)]]
+
+
+def _fake_editor(monkeypatch, behavior) -> None:
+    """Replace the editor launch with a fake (issue #7: editor launch monkeypatched)."""
+    monkeypatch.setattr(prompts, "launch_editor", behavior)
+
+
+def test_new_without_full_is_rejected(entries) -> None:
+    result = runner.invoke(app, ["new", "Some title"])
+    assert result.exit_code == 1
+    assert "--full" in result.output
+
+
+def test_new_full_creates_file_with_empty_template(entries, monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "fake-editor")
+    _fake_editor(monkeypatch, lambda path: 0)
+    result = runner.invoke(app, ["new", "--full", "My evening"])
+    assert result.exit_code == 0
+    files = list(entries.glob("*.md"))
+    assert len(files) == 1
+    assert re.fullmatch(r"\d{8}-\d{6}-my-evening\.md", files[0].name)
+    text = files[0].read_text(encoding="utf-8")
+    for heading in models.SECTION_HEADINGS.values():
+        assert f"## {heading}" in text
+    parsed = models.parse(text)
+    assert parsed.title == "My evening"
+    assert parsed.sections == models.empty_sections()
+    assert parsed.flow == "thought_record"
+    assert "saved" in result.output
+
+
+def test_new_full_without_title_prompts_for_title(entries, monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "fake-editor")
+    _fake_editor(monkeypatch, lambda path: 0)
+    monkeypatch.setattr(prompts, "ask_title", lambda: "Prompted Title")
+    result = runner.invoke(app, ["new", "--full"])
+    assert result.exit_code == 0
+    (path,) = entries.glob("*.md")
+    assert path.name.endswith("-prompted-title.md")
+    assert models.parse(path.read_text(encoding="utf-8")).title == "Prompted Title"
+
+
+def test_new_full_editor_changes_are_saved_on_exit(entries, monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "fake-editor")
+
+    def fake(path) -> int:
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text + "\nedited in editor\n", encoding="utf-8")
+        return 0
+
+    _fake_editor(monkeypatch, fake)
+    result = runner.invoke(app, ["new", "--full", "My evening"])
+    assert result.exit_code == 0
+    (path,) = entries.glob("*.md")
+    assert "edited in editor" in path.read_text(encoding="utf-8")
+
+
+def test_new_full_missing_editor_exits_1_and_writes_nothing(entries, monkeypatch) -> None:
+    def no_editor() -> str:
+        raise prompts.EditorNotFoundError("set $EDITOR or install nano")
+
+    monkeypatch.setattr(prompts, "resolve_editor", no_editor)
+    result = runner.invoke(app, ["new", "--full", "My evening"])
+    assert result.exit_code == 1
+    assert "set $EDITOR or install nano" in result.output
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_full_abort_exits_130_and_writes_nothing(entries, monkeypatch) -> None:
+    monkeypatch.setenv("EDITOR", "fake-editor")
+
+    def abort(path) -> int:
+        raise KeyboardInterrupt
+
+    _fake_editor(monkeypatch, abort)
+    result = runner.invoke(app, ["new", "--full", "My evening"])
+    assert result.exit_code == 130
+    assert list(entries.glob("*.md")) == []
+
+
+def test_edit_opens_resolved_file_and_changes_persist(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    opened = []
+
+    def fake(path) -> int:
+        opened.append(path)
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text + "\nmore thoughts\n", encoding="utf-8")
+        return 0
+
+    _fake_editor(monkeypatch, fake)
+    path = entries / f"{entry.id}-my-evening.md"
+    for query in (entry.id, "20260714-1430"):
+        result = runner.invoke(app, ["edit", query])
+        assert result.exit_code == 0
+    assert opened == [path, path]
+    assert "more thoughts" in path.read_text(encoding="utf-8")
+
+
+def test_edit_not_found_exits_1(entries) -> None:
+    create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    result = runner.invoke(app, ["edit", "19990101-000000"])
+    assert result.exit_code == 1
+    assert "no entry" in result.output.lower()
+
+
+def test_edit_ambiguous_exits_1(entries) -> None:
+    now = datetime(2026, 7, 14, 14, 30, 22)
+    create_entry("One", _sections(), now=now)
+    create_entry("Two", _sections(), now=now)
+    result = runner.invoke(app, ["edit", "20260714-143022"])
+    assert result.exit_code == 1
+    assert "ambiguous" in result.output.lower()
+
+
+def test_edit_missing_editor_exits_1_with_stderr(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    monkeypatch.delenv("EDITOR", raising=False)
+    _no_nano(monkeypatch)
+    result = runner.invoke(app, ["edit", entry.id])
+    assert result.exit_code == 1
+    assert "set $EDITOR or install nano" in result.output
+
+
+def test_edit_abort_exits_130_and_leaves_file_unchanged(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    monkeypatch.setenv("EDITOR", "fake-editor")
+
+    def abort(path) -> int:
+        raise KeyboardInterrupt
+
+    _fake_editor(monkeypatch, abort)
+    path = entries / f"{entry.id}-my-evening.md"
+    before = path.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["edit", entry.id])
+    assert result.exit_code == 130
+    assert path.read_text(encoding="utf-8") == before

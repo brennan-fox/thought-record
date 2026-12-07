@@ -3,7 +3,7 @@ import re
 import typer
 
 import thought_record
-from thought_record import storage
+from thought_record import models, prompts, storage
 
 app = typer.Typer()
 
@@ -30,6 +30,39 @@ def main(
     ),
 ) -> None:
     """thought-record — a personal CLI journal for CBT-style thought records."""
+
+
+@app.command()
+def new(
+    title: str | None = typer.Argument(None, help="Entry title; prompted when omitted."),
+    full: bool = typer.Option(
+        False, "--full", help="Assemble the empty template and open it in the editor."
+    ),
+) -> None:
+    """Create a new entry (v0.1: only --full is implemented)."""
+    if not full:
+        typer.echo("interactive `new` lands in v0.2 — use `thought-record new --full`", err=True)
+        raise typer.Exit(1)
+    try:
+        prompts.resolve_editor()
+    except prompts.EditorNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        if title is None:
+            title = prompts.ask_title()
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    entry = storage.create_entry(title, models.empty_sections())
+    path = storage.entry_path(entry.id)
+    try:
+        code = prompts.launch_editor(path)
+    except KeyboardInterrupt:
+        path.unlink(missing_ok=True)  # SPEC.md §5: Ctrl-C aborts, nothing written
+        raise typer.Exit(130) from None
+    if code != 0:
+        raise typer.Exit(code)
+    typer.echo(f"saved {_display_id(entry.id)}  {path}")
 
 
 @app.command()
@@ -66,3 +99,19 @@ def search(term: str = typer.Argument(..., help="Case-insensitive search term.")
         raise typer.Exit(1)
     for hit in hits:
         typer.echo(f"{_display_id(hit.entry.id)}  {hit.entry.title}  {hit.line}")
+
+
+@app.command()
+def edit(id: str = typer.Argument(..., help="Full entry ID or unique prefix.")) -> None:
+    """Open an entry in the editor; changes persist on editor exit (SPEC.md §5, §7)."""
+    try:
+        path = storage.entry_path(id)
+    except (storage.EntryNotFoundError, storage.AmbiguousIdError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        code = prompts.launch_editor(path)
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    if code != 0:
+        raise typer.Exit(code)
