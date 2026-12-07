@@ -1,4 +1,4 @@
-"""Editor resolution and launch (SPEC.md §7); questionary prompts land in v0.2."""
+"""Editor resolution and launch (SPEC.md §7); questionary title prompt for `new --full`."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import questionary
 
 
 class EditorNotFoundError(Exception):
@@ -22,6 +24,14 @@ def resolve_editor() -> str:
     if nano:
         return nano
     raise EditorNotFoundError("set $EDITOR or install nano")
+
+
+def ask_title() -> str:
+    """Prompt for an entry title (SPEC.md §5); Ctrl-C raises KeyboardInterrupt."""
+    answer = questionary.text("Title for this entry:").ask()
+    if answer is None:
+        raise KeyboardInterrupt
+    return answer
 
 
 def launch_editor(path: Path) -> int:

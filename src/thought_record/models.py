@@ -73,6 +73,11 @@ def _parse_tags(value: str) -> list[str]:
     return [tag.strip() for tag in inner.split(",") if tag.strip()]
 
 
+def empty_sections() -> dict[str, str]:
+    """Blank section map covering every §4 template heading (used by `new --full`)."""
+    return {key: "" for key in SECTION_HEADINGS}
+
+
 def assemble(entry: Entry) -> str:
     """Assemble the full Markdown document: frontmatter + one section per key."""
     parts = [frontmatter(entry), ""]
