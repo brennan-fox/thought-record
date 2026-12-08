@@ -30,6 +30,12 @@ dev = [
 [tool.hatch.version]
 path = "src/thought_record/__init__.py"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/thought_record"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/thought_record", "tests", "pyproject.toml", "README.md", "CHANGELOG.md", "SPEC.md", "LICENSE"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100
