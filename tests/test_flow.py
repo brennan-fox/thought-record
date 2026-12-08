@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from thought_record import prompts
 from thought_record.flow import Flow, FlowValidationError, Section, load_flow, run_flow
 from thought_record.models import Entry
 
@@ -391,3 +392,81 @@ def test_flow_module_has_no_questionary_import() -> None:
             imported.add(node.module or "")
     assert not any("questionary" in name for name in imported)
     assert not any("prompts" in name for name in imported)
+
+
+# ---------------------------------------------------------------------------
+# prompts.ask() — the questionary-backed prompter (issue #11), questionary mocked
+# ---------------------------------------------------------------------------
+
+
+class _FakeQuestion:
+    def __init__(self, answer: str | None) -> None:
+        self._answer = answer
+
+    def ask(self) -> str | None:
+        return self._answer
+
+
+def _patch_questionary_text(monkeypatch, answers: list[str | None]) -> list[tuple[str, dict]]:
+    """Replace questionary.text with a fake yielding canned answers; return recorded calls."""
+    calls: list[tuple[str, dict]] = []
+    it = iter(answers)
+
+    def fake_text(message: str, **kwargs) -> _FakeQuestion:
+        calls.append((message, kwargs))
+        return _FakeQuestion(next(it))
+
+    monkeypatch.setattr(prompts.questionary, "text", fake_text)
+    return calls
+
+
+def test_ask_single_line_passes_question_and_hint(monkeypatch) -> None:
+    calls = _patch_questionary_text(monkeypatch, ["At the store."])
+    answer = prompts.ask("What happened?", "Where?", multiline=False)
+    assert answer == "At the store."
+    assert calls == [("What happened?", {"instruction": "Where?"})]
+
+
+def test_ask_single_line_without_hint_passes_none_instruction(monkeypatch) -> None:
+    calls = _patch_questionary_text(monkeypatch, ["Anxious 60"])
+    answer = prompts.ask("How do you feel?", None, False)
+    assert answer == "Anxious 60"
+    assert calls == [("How do you feel?", {"instruction": None})]
+
+
+def test_ask_allows_empty_answer(monkeypatch) -> None:
+    _patch_questionary_text(monkeypatch, [""])
+    assert prompts.ask("Anything?", None, False) == ""
+
+
+def test_ask_multiline_collects_lines_until_dot_only_line(monkeypatch) -> None:
+    calls = _patch_questionary_text(monkeypatch, ["first line", "second line", "."])
+    answer = prompts.ask("Describe it.", "Be specific.", multiline=True)
+    assert answer == "first line\nsecond line"
+    assert len(calls) == 3
+    assert calls[0] == ("Describe it.", {"instruction": "Be specific."})
+    # Continuation lines repeat no question and advertise the `.` terminator.
+    assert all(message == "" for message, _ in calls[1:])
+    assert all(kwargs["instruction"] == prompts._MULTILINE_HINT for _, kwargs in calls[1:])
+
+
+def test_ask_multiline_immediate_dot_returns_empty(monkeypatch) -> None:
+    _patch_questionary_text(monkeypatch, ["."])
+    assert prompts.ask("Describe it.", None, multiline=True) == ""
+
+
+def test_ask_multiline_dot_with_surrounding_whitespace_terminates(monkeypatch) -> None:
+    _patch_questionary_text(monkeypatch, ["line", "  .  "])
+    assert prompts.ask("Q?", None, True) == "line"
+
+
+def test_ask_ctrl_c_raises_keyboard_interrupt(monkeypatch) -> None:
+    _patch_questionary_text(monkeypatch, [None])  # questionary returns None on Ctrl-C
+    with pytest.raises(KeyboardInterrupt):
+        prompts.ask("What happened?", None, False)
+
+
+def test_ask_multiline_ctrl_c_raises_keyboard_interrupt(monkeypatch) -> None:
+    _patch_questionary_text(monkeypatch, ["line one", None])
+    with pytest.raises(KeyboardInterrupt):
+        prompts.ask("What happened?", None, True)

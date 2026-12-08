@@ -1,4 +1,4 @@
-"""Editor resolution and launch (SPEC.md §7); questionary title prompt for `new --full`."""
+"""Questionary prompt wrapper (SPEC.md §6); editor resolution and launch (SPEC.md §7)."""
 
 from __future__ import annotations
 
@@ -24,6 +24,35 @@ def resolve_editor() -> str:
     if nano:
         return nano
     raise EditorNotFoundError("set $EDITOR or install nano")
+
+
+_MULTILINE_HINT = "end with a line containing only `.`"
+
+
+def ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
+    """Ask one flow question (SPEC.md §6); Ctrl-C raises KeyboardInterrupt.
+
+    The hint, when present, is shown as helper text under the question.
+    With ``multiline=True`` lines are collected until a line containing only
+    ``.``; the terminator line is not part of the answer. Empty answers are
+    allowed and returned as ``""``.
+    """
+    if not multiline:
+        answer = questionary.text(question, instruction=hint).ask()
+        if answer is None:
+            raise KeyboardInterrupt
+        return answer
+    lines: list[str] = []
+    instruction = hint if hint is not None else _MULTILINE_HINT
+    while True:
+        line = questionary.text(question, instruction=instruction).ask()
+        if line is None:
+            raise KeyboardInterrupt
+        if line.strip() == ".":
+            return "\n".join(lines)
+        lines.append(line)
+        question = ""
+        instruction = _MULTILINE_HINT
 
 
 def ask_title() -> str:
