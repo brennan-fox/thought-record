@@ -1,5 +1,12 @@
 import tomllib
+from datetime import datetime
 from importlib.resources import files
+from pathlib import Path
+
+import pytest
+
+from thought_record.flow import Flow, FlowValidationError, Section, load_flow, run_flow
+from thought_record.models import Entry
 
 EXPECTED_SECTION_ORDER = [
     "situation",
@@ -11,10 +18,20 @@ EXPECTED_SECTION_ORDER = [
 ]
 
 
+def _default_flow_path() -> Path:
+    flow_file = files("thought_record") / "flows" / "thought_record.toml"
+    return Path(str(flow_file))
+
+
 def _load_flow() -> dict:
     flow_file = files("thought_record") / "flows" / "thought_record.toml"
     with flow_file.open("rb") as f:
         return tomllib.load(f)
+
+
+# ---------------------------------------------------------------------------
+# Existing TOML structure tests (kept from scaffold)
+# ---------------------------------------------------------------------------
 
 
 def test_flow_toml_parses_with_expected_sections_in_order() -> None:
@@ -29,7 +46,6 @@ def test_every_section_has_nonempty_key_and_question() -> None:
         assert isinstance(section["question"], str) and section["question"]
 
 
-# Allowed fields per SPEC.md §6 flow file schema
 ALLOWED_SECTION_FIELDS = {"key", "question", "hint", "multiline", "llm_hint", "llm_suggest"}
 
 
@@ -46,3 +62,320 @@ def test_section_fields_are_valid_and_typed() -> None:
         for field in ("multiline", "llm_hint", "llm_suggest"):
             if field in section:
                 assert isinstance(section[field], bool)
+
+
+# ---------------------------------------------------------------------------
+# load_flow() — schema validation
+# ---------------------------------------------------------------------------
+
+
+def test_load_flow_returns_flow_with_sections_in_order() -> None:
+    flow = load_flow(_default_flow_path())
+    assert flow.name == "thought_record"
+    assert [s.key for s in flow.sections] == EXPECTED_SECTION_ORDER
+    assert all(isinstance(s, Section) for s in flow.sections)
+
+
+def test_load_flow_defaults_optional_fields() -> None:
+    flow = load_flow(_default_flow_path())
+    emotions = next(s for s in flow.sections if s.key == "emotions")
+    assert emotions.hint is None
+    assert emotions.multiline is False
+    assert emotions.llm_hint is False
+    assert emotions.llm_suggest is False
+
+
+def _write_flow(tmp_path: Path, content: str) -> Path:
+    path = tmp_path / "bad.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_load_flow_missing_section_array_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, 'title = "no sections"\n')
+    with pytest.raises(FlowValidationError, match="missing or empty 'section' array"):
+        load_flow(path)
+
+
+def test_load_flow_missing_key_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, '[[section]]\nquestion = "What?"\n')
+    with pytest.raises(FlowValidationError, match="'key' is required"):
+        load_flow(path)
+
+
+def test_load_flow_missing_question_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, '[[section]]\nkey = "foo"\n')
+    with pytest.raises(FlowValidationError, match="'question' is required"):
+        load_flow(path)
+
+
+def test_load_flow_non_snake_case_key_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, '[[section]]\nkey = "BadKey"\nquestion = "Q?"\n')
+    with pytest.raises(FlowValidationError, match="snake_case"):
+        load_flow(path)
+
+
+def test_load_flow_duplicate_key_raises(tmp_path) -> None:
+    path = _write_flow(
+        tmp_path,
+        '[[section]]\nkey = "foo"\nquestion = "Q1?"\n[[section]]\nkey = "foo"\nquestion = "Q2?"\n',
+    )
+    with pytest.raises(FlowValidationError, match="duplicate key"):
+        load_flow(path)
+
+
+def test_load_flow_unknown_field_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, '[[section]]\nkey = "foo"\nquestion = "Q?"\nbogus = true\n')
+    with pytest.raises(FlowValidationError, match="unknown field"):
+        load_flow(path)
+
+
+def test_load_flow_wrong_type_multiline_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, '[[section]]\nkey = "foo"\nquestion = "Q?"\nmultiline = "yes"\n')
+    with pytest.raises(FlowValidationError, match="'multiline' must be a boolean"):
+        load_flow(path)
+
+
+def test_load_flow_invalid_toml_raises(tmp_path) -> None:
+    path = _write_flow(tmp_path, "this is not = = valid toml {{{")
+    with pytest.raises(FlowValidationError, match="invalid TOML"):
+        load_flow(path)
+
+
+# ---------------------------------------------------------------------------
+# run_flow() — pure runner with injected callables
+# ---------------------------------------------------------------------------
+
+
+def _make_flow() -> Flow:
+    return Flow(
+        name="thought_record",
+        sections=[
+            Section(key="situation", question="What happened?", hint="Where?", multiline=True),
+            Section(key="emotions", question="How do you feel?"),
+            Section(key="balanced_thought", question="Balanced?", multiline=True),
+        ],
+    )
+
+
+def _canned_ask(answers: list[str]):
+    """Return an ask callable that yields canned answers in order."""
+    it = iter(answers)
+
+    def ask(question: str, hint: str | None, multiline: bool) -> str:
+        return next(it)
+
+    return ask
+
+
+def _capture_print() -> tuple[list[str], object]:
+    lines: list[str] = []
+
+    def print_fn(text: str) -> None:
+        lines.append(text)
+
+    return lines, print_fn
+
+
+def test_run_flow_maps_sections_into_assembled_markdown() -> None:
+    flow = _make_flow()
+    ask = _canned_ask(["At the store.", "Anxious 60", "Maybe it's fine."])
+    printed, print_fn = _capture_print()
+    saved: list[tuple[str, dict[str, str]]] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append((title, sections))
+        return Entry(
+            id="20260714-143022",
+            title=title,
+            created=datetime(2026, 7, 14, 14, 30, 22),
+            updated=datetime(2026, 7, 14, 14, 30, 22),
+            sections=sections,
+        )
+
+    code = run_flow(
+        flow,
+        title="Test entry",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _prompt: "y",
+        edit_text=lambda text: text,
+        save=save,
+    )
+    assert code == 0
+    assert len(saved) == 1
+    title, sections = saved[0]
+    assert title == "Test entry"
+    assert sections == {
+        "situation": "At the store.",
+        "emotions": "Anxious 60",
+        "balanced_thought": "Maybe it's fine.",
+    }
+    # The assembled markdown was displayed via print_fn
+    assert any("## Situation" in line for line in printed)
+    assert any("## Emotions (0-100)" in line for line in printed)
+    assert any("## Balanced thought" in line for line in printed)
+    assert any("saved 20260714-143022" in line for line in printed)
+
+
+def test_run_flow_skip_on_empty_leaves_section_blank_and_continues() -> None:
+    flow = _make_flow()
+    ask = _canned_ask(["", "Anxious 60", "OK."])
+    printed, print_fn = _capture_print()
+    saved: list[dict[str, str]] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(sections)
+        return Entry(
+            id="x",
+            title=title,
+            created=datetime(2026, 7, 14),
+            updated=datetime(2026, 7, 14),
+            sections=sections,
+        )
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "y",
+        edit_text=lambda t: t,
+        save=save,
+    )
+    assert code == 0
+    assert saved[0]["situation"] == ""
+    assert saved[0]["emotions"] == "Anxious 60"
+
+
+def test_run_flow_abort_writes_nothing() -> None:
+    flow = _make_flow()
+
+    def ask(question: str, hint: str | None, multiline: bool) -> str:
+        raise KeyboardInterrupt
+
+    printed, print_fn = _capture_print()
+    saved: list[object] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(title)
+        raise AssertionError("save should not be called on abort")
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "y",
+        edit_text=lambda t: t,
+        save=save,
+    )
+    assert code == 130
+    assert saved == []
+    assert printed == []
+
+
+def test_run_flow_review_discard_exits_0_and_saves_nothing() -> None:
+    flow = _make_flow()
+    ask = _canned_ask(["a", "b", "c"])
+    printed, print_fn = _capture_print()
+    saved: list[object] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(title)
+        raise AssertionError("save should not be called on discard")
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "n",
+        edit_text=lambda t: t,
+        save=save,
+    )
+    assert code == 0
+    assert saved == []
+
+
+def test_run_flow_review_edit_then_save() -> None:
+    flow = _make_flow()
+    ask = _canned_ask(["a", "b", "c"])
+    printed, print_fn = _capture_print()
+    saved: list[dict[str, str]] = []
+    review_answers = iter(["e", "y"])
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(sections)
+        return Entry(
+            id="edited-id",
+            title=title,
+            created=datetime(2026, 7, 14),
+            updated=datetime(2026, 7, 14),
+            sections=sections,
+        )
+
+    def edit_text(text: str) -> str:
+        # Simulate user editing the balanced_thought section
+        return text.replace("## Balanced thought\nc", "## Balanced thought\nedited by user")
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: next(review_answers),
+        edit_text=edit_text,
+        save=save,
+    )
+    assert code == 0
+    assert len(saved) == 1
+    assert saved[0]["balanced_thought"] == "edited by user"
+
+
+def test_run_flow_review_empty_answer_saves() -> None:
+    """Empty review answer (just Enter) defaults to save (capital Y in [Y/n/e])."""
+    flow = _make_flow()
+    ask = _canned_ask(["a", "b", "c"])
+    printed, print_fn = _capture_print()
+    saved: list[bool] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(True)
+        return Entry(
+            id="default-save",
+            title=title,
+            created=datetime(2026, 7, 14),
+            updated=datetime(2026, 7, 14),
+            sections=sections,
+        )
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "",
+        edit_text=lambda t: t,
+        save=save,
+    )
+    assert code == 0
+    assert saved == [True]
+
+
+def test_flow_module_has_no_questionary_import() -> None:
+    """Purity check: flow.py must not import prompts or questionary (issue #9)."""
+    import ast
+    import inspect
+
+    import thought_record.flow as flow_module
+
+    tree = ast.parse(inspect.getsource(flow_module))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(node.module or "")
+    assert not any("questionary" in name for name in imported)
+    assert not any("prompts" in name for name in imported)
