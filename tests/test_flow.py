@@ -30,6 +30,18 @@ def _load_flow() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Package data: the default flow ships inside the installed package (issue #10)
+# ---------------------------------------------------------------------------
+
+
+def test_default_flow_is_packaged_and_loads() -> None:
+    flow_file = files("thought_record") / "flows" / "thought_record.toml"
+    assert flow_file.is_file(), "default flow TOML missing from package resources"
+    flow = load_flow(Path(str(flow_file)))
+    assert [s.key for s in flow.sections] == EXPECTED_SECTION_ORDER
+
+
+# ---------------------------------------------------------------------------
 # Existing TOML structure tests (kept from scaffold)
 # ---------------------------------------------------------------------------
 
