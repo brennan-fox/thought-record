@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-09
+
 ### Added
 
 - Project scaffold: `pyproject.toml` with hatchling build backend, `src/` layout, and dynamic version sourced from `src/thought_record/__init__.py`
