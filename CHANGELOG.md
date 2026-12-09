@@ -22,3 +22,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `thought-record new --full [TITLE]`: assembles the empty SPEC §4 template, opens it in the resolved editor, saves on editor exit; prompts for the title when omitted
 - `thought-record edit <id>`: resolves a full ID or unique prefix and opens the entry file in the editor; changes persist on editor exit
 - §5/§7 exit codes for the write commands: editor missing → stderr + exit 1, Ctrl-C → exit 130 with nothing written
+- `prompts.ask(question, hint, multiline)` questionary wrapper behind the runner's injected `ask`: hint as helper text, multiline answers terminated by a `.`-only line, Ctrl-C propagates as `KeyboardInterrupt`
