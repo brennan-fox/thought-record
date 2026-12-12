@@ -113,6 +113,11 @@ def get_entry(query: str) -> Entry:
     return _read(entry_path(query))
 
 
+def blank_section_keys(entry: Entry) -> list[str]:
+    """Keys of the entry's sections that are missing or blank (issue #14)."""
+    return [key for key, text in entry.sections.items() if not text.strip()]
+
+
 def save_entry(entry: Entry) -> Path:
     """Overwrite an existing entry's file (used by edit); bumps `updated`."""
     entry.updated = datetime.now()

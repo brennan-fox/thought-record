@@ -152,6 +152,57 @@ def search(term: str = typer.Argument(..., help="Case-insensitive search term.")
         typer.echo(f"{_display_id(hit.entry.id)}  {hit.entry.title}  {hit.line}")
 
 
+@app.command("continue")
+def continue_cmd(
+    id: str = typer.Argument(..., help="Full entry ID or unique prefix."),
+) -> None:
+    """Resume a saved entry: re-ask only the sections that were left blank."""
+    try:
+        entry = storage.get_entry(id)
+    except (storage.EntryNotFoundError, storage.AmbiguousIdError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    try:
+        resolved = flow.resolve_flow(entry.flow)
+    except (flow.FlowNotFoundError, flow.FlowValidationError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    blank = set(storage.blank_section_keys(entry))
+    todo = [s.key for s in resolved.sections if s.key in blank or s.key not in entry.sections]
+    if not todo:
+        typer.echo("no blank sections")
+        raise typer.Exit(0)
+    saved: list[models.Entry] = []
+
+    def save(title: str, sections: dict[str, str]) -> models.Entry:
+        entry.title = title
+        entry.sections = sections
+        storage.save_entry(entry)  # bumps `updated`; `created` unchanged (SPEC.md §4)
+        saved.append(entry)
+        return entry
+
+    try:
+        code = flow.run_flow(
+            resolved,
+            title=entry.title,
+            ask=prompts.ask,
+            print_fn=typer.echo,
+            review=prompts.review,
+            edit_text=prompts.edit_text,
+            save=save,
+            prefilled=entry.sections,
+        )
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None  # SPEC.md §5: Ctrl-C aborts, nothing written
+    except prompts.EditorNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if code != 0:
+        raise typer.Exit(code)
+    if saved:
+        typer.echo(f"saved {_display_id(entry.id)}  {storage.entry_path(entry.id)}")
+
+
 @app.command()
 def edit(id: str = typer.Argument(..., help="Full entry ID or unique prefix.")) -> None:
     """Open an entry in the editor; changes persist on editor exit (SPEC.md §5, §7)."""

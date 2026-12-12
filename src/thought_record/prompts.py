@@ -1,4 +1,4 @@
-"""Questionary prompt wrapper (SPEC.md §6); editor resolution and launch (SPEC.md §7)."""
+"""Questionary prompt wrapper (SPEC.md §6); answer history (§4, §11.3); editor (§7)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import tempfile
 from pathlib import Path
 
 import questionary
+from prompt_toolkit.history import FileHistory
+
+from thought_record.storage import ENV_DIR
 
 
 class EditorNotFoundError(Exception):
@@ -30,23 +33,39 @@ def resolve_editor() -> str:
 _MULTILINE_HINT = "end with a line containing only `.`"
 
 
+def history_path() -> Path:
+    """Answer-history file: $THOUGHT_RECORD_DIR/history, else ~/.thought-record/history (§4)."""
+    override = os.environ.get(ENV_DIR)
+    root = Path(override) if override else Path.home() / ".thought-record"
+    return root / "history"
+
+
+def _answer_history() -> FileHistory:
+    """FileHistory for prompt sessions; the file itself is created lazily on first answer."""
+    path = history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileHistory(str(path))
+
+
 def ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
     """Ask one flow question (SPEC.md §6); Ctrl-C raises KeyboardInterrupt.
 
     The hint, when present, is shown as helper text under the question.
     With ``multiline=True`` lines are collected until a line containing only
     ``.``; the terminator line is not part of the answer. Empty answers are
-    allowed and returned as ``""``.
+    allowed and returned as ``""``. Answers are recorded in the answer
+    history (§11.3) and recallable with arrow-up in later prompts.
     """
+    history = _answer_history()
     if not multiline:
-        answer = questionary.text(question, instruction=hint).ask()
+        answer = questionary.text(question, instruction=hint, history=history).ask()
         if answer is None:
             raise KeyboardInterrupt
         return answer
     lines: list[str] = []
     instruction = hint if hint is not None else _MULTILINE_HINT
     while True:
-        line = questionary.text(question, instruction=instruction).ask()
+        line = questionary.text(question, instruction=instruction, history=history).ask()
         if line is None:
             raise KeyboardInterrupt
         if line.strip() == ".":
@@ -58,7 +77,7 @@ def ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
 
 def ask_title() -> str:
     """Prompt for an entry title (SPEC.md §5); Ctrl-C raises KeyboardInterrupt."""
-    answer = questionary.text("Title for this entry:").ask()
+    answer = questionary.text("Title for this entry:", history=_answer_history()).ask()
     if answer is None:
         raise KeyboardInterrupt
     return answer
@@ -69,7 +88,7 @@ def review(prompt: str) -> str:
 
     Ctrl-C raises KeyboardInterrupt.
     """
-    answer = questionary.text(prompt).ask()
+    answer = questionary.text(prompt, history=_answer_history()).ask()
     if answer is None:
         raise KeyboardInterrupt
     return answer

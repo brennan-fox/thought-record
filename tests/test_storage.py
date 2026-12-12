@@ -6,6 +6,7 @@ import pytest
 from thought_record.storage import (
     AmbiguousIdError,
     EntryNotFoundError,
+    blank_section_keys,
     create_entry,
     entries_dir,
     get_entry,
@@ -137,6 +138,16 @@ def test_list_entries_newest_first_and_limit(entries) -> None:
     assert [e.title for e in list_entries(0)] == ["New", "Mid", "Old"]
     assert [e.title for e in list_entries(2)] == ["New", "Mid"]
     assert len(list_entries()) == 3
+
+
+def test_blank_section_keys_detects_missing_and_blank(entries) -> None:
+    entry = create_entry(
+        "My evening",
+        {"situation": "At dinner.", "emotions": "  \n ", "balanced_thought": "OK."},
+        now=datetime(2026, 7, 14, 14, 30, 22),
+    )
+    assert blank_section_keys(entry) == ["emotions"]
+    assert blank_section_keys(create_entry("Full", _sections(), now=datetime(2026, 7, 14))) == []
 
 
 def test_search_case_insensitive_over_title_and_body(entries) -> None:
