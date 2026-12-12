@@ -4,6 +4,7 @@ from importlib.resources import files
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.history import FileHistory
 
 from thought_record import prompts
 from thought_record.flow import (
@@ -431,14 +432,20 @@ def test_ask_single_line_passes_question_and_hint(monkeypatch) -> None:
     calls = _patch_questionary_text(monkeypatch, ["At the store."])
     answer = prompts.ask("What happened?", "Where?", multiline=False)
     assert answer == "At the store."
-    assert calls == [("What happened?", {"instruction": "Where?"})]
+    message, kwargs = calls[0]
+    assert message == "What happened?"
+    assert kwargs["instruction"] == "Where?"
+    assert isinstance(kwargs["history"], FileHistory)
 
 
 def test_ask_single_line_without_hint_passes_none_instruction(monkeypatch) -> None:
     calls = _patch_questionary_text(monkeypatch, ["Anxious 60"])
     answer = prompts.ask("How do you feel?", None, False)
     assert answer == "Anxious 60"
-    assert calls == [("How do you feel?", {"instruction": None})]
+    message, kwargs = calls[0]
+    assert message == "How do you feel?"
+    assert kwargs["instruction"] is None
+    assert isinstance(kwargs["history"], FileHistory)
 
 
 def test_ask_allows_empty_answer(monkeypatch) -> None:
@@ -451,10 +458,13 @@ def test_ask_multiline_collects_lines_until_dot_only_line(monkeypatch) -> None:
     answer = prompts.ask("Describe it.", "Be specific.", multiline=True)
     assert answer == "first line\nsecond line"
     assert len(calls) == 3
-    assert calls[0] == ("Describe it.", {"instruction": "Be specific."})
+    assert calls[0][0] == "Describe it."
+    assert calls[0][1]["instruction"] == "Be specific."
     # Continuation lines repeat no question and advertise the `.` terminator.
     assert all(message == "" for message, _ in calls[1:])
     assert all(kwargs["instruction"] == prompts._MULTILINE_HINT for _, kwargs in calls[1:])
+    # Every prompt session carries the answer history.
+    assert all(isinstance(kwargs["history"], FileHistory) for _, kwargs in calls)
 
 
 def test_ask_multiline_immediate_dot_returns_empty(monkeypatch) -> None:
@@ -477,6 +487,82 @@ def test_ask_multiline_ctrl_c_raises_keyboard_interrupt(monkeypatch) -> None:
     _patch_questionary_text(monkeypatch, ["line one", None])
     with pytest.raises(KeyboardInterrupt):
         prompts.ask("What happened?", None, True)
+
+
+# ---------------------------------------------------------------------------
+# Answer history (issue #13): FileHistory under the thought-record root (§4)
+# ---------------------------------------------------------------------------
+
+
+def test_history_path_respects_thought_record_dir_env(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("THOUGHT_RECORD_DIR", str(tmp_path / "root"))
+    assert prompts.history_path() == tmp_path / "root" / "history"
+
+
+def test_history_path_defaults_under_home_thought_record(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("THOUGHT_RECORD_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert prompts.history_path() == tmp_path / ".thought-record" / "history"
+
+
+def test_ask_constructs_prompt_session_with_file_history(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("THOUGHT_RECORD_DIR", str(tmp_path))
+    calls = _patch_questionary_text(monkeypatch, ["an answer"])
+    prompts.ask("Q?", None, False)
+    history = calls[0][1]["history"]
+    assert isinstance(history, FileHistory)
+    assert Path(history.filename) == tmp_path / "history"
+
+
+class _PersistingFakeQuestion:
+    """Fake question that stores the accepted answer into the history object,
+    the way prompt_toolkit's buffer does on accept (append_to_history)."""
+
+    def __init__(self, answer: str | None, history) -> None:
+        self._answer = answer
+        self._history = history
+
+    def ask(self) -> str | None:
+        if self._answer is not None:
+            self._history.append_string(self._answer)
+        return self._answer
+
+
+def _patch_questionary_text_persisting(monkeypatch, answers: list[str | None]) -> None:
+    it = iter(answers)
+
+    def fake_text(message: str, **kwargs) -> _PersistingFakeQuestion:
+        return _PersistingFakeQuestion(next(it), kwargs["history"])
+
+    monkeypatch.setattr(prompts.questionary, "text", fake_text)
+
+
+def test_ask_appends_answers_to_history_file_under_root(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("THOUGHT_RECORD_DIR", str(tmp_path))
+    _patch_questionary_text_persisting(monkeypatch, ["first answer", "second answer"])
+    prompts.ask("Q1?", None, False)
+    prompts.ask("Q2?", None, False)
+    history_file = tmp_path / "history"
+    assert history_file.is_file()
+    content = history_file.read_text(encoding="utf-8")
+    assert "+first answer" in content
+    assert "+second answer" in content
+
+
+def test_history_file_created_lazily_and_missing_file_tolerated(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "root"
+    monkeypatch.setenv("THOUGHT_RECORD_DIR", str(root))
+    history = prompts._answer_history()
+    # The root dir exists so the first append can create the file, but the file
+    # itself is not created until an answer is stored.
+    assert not (root / "history").exists()
+    # A missing history file is not an error.
+    assert list(history.load_history_strings()) == []
+    history.append_string("earlier answer")
+    assert (root / "history").is_file()
+    # A later prompt session loads prior answers (recallable with arrow-up).
+    reloaded = FileHistory(str(root / "history"))
+    assert list(reloaded.load_history_strings()) == ["earlier answer"]
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.history import FileHistory
 from typer.testing import CliRunner
 
 import thought_record
@@ -320,6 +321,54 @@ def test_new_interactive_ctrl_c_at_review_exits_130_no_file(entries, monkeypatch
     result = runner.invoke(app, ["new", "My evening"])
     assert result.exit_code == 130
     assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_records_answer_history_under_root(entries, monkeypatch) -> None:
+    """Answers given in `new` are appended to <root>/history (issue #13)."""
+    calls: list[dict] = []
+    # Default flow: five multiline sections (answer + "." terminator), one
+    # single-line emotions answer, then the review prompt.
+    answers = iter(
+        [
+            "At dinner with friends.",
+            ".",
+            "Everyone thinks I'm boring.",
+            ".",
+            "Sadness 70",
+            "I spoke little.",
+            ".",
+            "They asked me questions.",
+            ".",
+            "I was quiet, not boring.",
+            ".",
+            "y",
+        ]
+    )
+
+    def fake_text(message: str, **kwargs):
+        calls.append(kwargs)
+        answer = next(answers)
+
+        class FakeQuestion:
+            def ask(self) -> str:
+                # prompt_toolkit persists accepted input via the history object.
+                kwargs["history"].append_string(answer)
+                return answer
+
+        return FakeQuestion()
+
+    monkeypatch.setattr(prompts.questionary, "text", fake_text)
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 0
+    # Every prompt session was constructed with a FileHistory under the root.
+    assert calls
+    assert all(isinstance(kw["history"], FileHistory) for kw in calls)
+    assert all(Path(kw["history"].filename) == entries / "history" for kw in calls)
+    # The answers given during `new` landed in the history file.
+    content = (entries / "history").read_text(encoding="utf-8")
+    assert "+At dinner with friends." in content
+    assert "+Sadness 70" in content
+    assert "+I was quiet, not boring." in content
 
 
 def test_new_interactive_unknown_flow_name_exits_2_with_error(entries) -> None:
