@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import questionary
@@ -61,6 +62,36 @@ def ask_title() -> str:
     if answer is None:
         raise KeyboardInterrupt
     return answer
+
+
+def review(prompt: str) -> str:
+    """Review prompt, e.g. 'Save this entry? [Y/n/e]' (SPEC.md §6).
+
+    Ctrl-C raises KeyboardInterrupt.
+    """
+    answer = questionary.text(prompt).ask()
+    if answer is None:
+        raise KeyboardInterrupt
+    return answer
+
+
+def edit_text(text: str) -> str:
+    """Open assembled text in the editor and return the edited text (SPEC.md §6, §7).
+
+    Raises EditorNotFoundError when no editor is available; Ctrl-C in the
+    editor raises KeyboardInterrupt.
+    """
+    editor = resolve_editor()
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="thought-record-", suffix=".md", delete=False, encoding="utf-8"
+    ) as f:
+        f.write(text)
+        tmp_path = Path(f.name)
+    try:
+        subprocess.run([editor, str(tmp_path)])
+        return tmp_path.read_text(encoding="utf-8")
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def launch_editor(path: Path) -> int:

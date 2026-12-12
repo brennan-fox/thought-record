@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 import thought_record
-from thought_record import models, prompts
+from thought_record import flow, models, prompts
 from thought_record.cli import app
 from thought_record.storage import create_entry
 
@@ -195,10 +195,156 @@ def _fake_editor(monkeypatch, behavior) -> None:
     monkeypatch.setattr(prompts, "launch_editor", behavior)
 
 
-def test_new_without_full_is_rejected(entries) -> None:
-    result = runner.invoke(app, ["new", "Some title"])
-    assert result.exit_code == 1
-    assert "--full" in result.output
+# ---------------------------------------------------------------------------
+# Interactive `new` (issue #12): title prompt, flow runner, review/save prompt
+# ---------------------------------------------------------------------------
+
+FLOW_ANSWERS = [
+    "At dinner with friends.",
+    "Everyone thinks I'm boring.",
+    "Sadness 70",
+    "I spoke little.",
+    "They asked me questions.",
+    "I was quiet, not boring.",
+]
+
+
+def _canned_ask(answers: list[str]):
+    it = iter(answers)
+
+    def ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
+        return next(it)
+
+    return ask
+
+
+def _stub_flow_prompts(monkeypatch, answers: list[str], reviews: list[str]) -> None:
+    monkeypatch.setattr(prompts, "ask", _canned_ask(answers))
+    review_it = iter(reviews)
+    monkeypatch.setattr(prompts, "review", lambda _prompt: next(review_it))
+
+
+def test_new_interactive_without_title_prompts_title_first(entries, monkeypatch) -> None:
+    asked = []
+    monkeypatch.setattr(prompts, "ask_title", lambda: asked.append(True) or "Prompted Title")
+    _stub_flow_prompts(monkeypatch, FLOW_ANSWERS, ["y"])
+    result = runner.invoke(app, ["new"])
+    assert result.exit_code == 0
+    assert asked == [True]
+    (path,) = entries.glob("*.md")
+    assert path.name.endswith("-prompted-title.md")
+    assert models.parse(path.read_text(encoding="utf-8")).title == "Prompted Title"
+
+
+def test_new_interactive_with_title_skips_title_prompt(entries, monkeypatch) -> None:
+    def fail_title() -> str:
+        raise AssertionError("ask_title must not be called when TITLE is given")
+
+    monkeypatch.setattr(prompts, "ask_title", fail_title)
+    _stub_flow_prompts(monkeypatch, FLOW_ANSWERS, ["n"])
+    result = runner.invoke(app, ["new", "Given Title"])
+    assert result.exit_code == 0
+
+
+def test_new_interactive_happy_path_displays_assembles_and_saves(entries, monkeypatch) -> None:
+    _stub_flow_prompts(monkeypatch, FLOW_ANSWERS, ["y"])
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 0
+    # Assembled entry is displayed before saving (SPEC.md §6 step 4).
+    assert "## Situation" in result.output
+    assert "At dinner with friends." in result.output
+    files = list(entries.glob("*.md"))
+    assert len(files) == 1
+    entry = models.parse(files[0].read_text(encoding="utf-8"))
+    assert entry.title == "My evening"
+    assert entry.flow == "thought_record"
+    assert entry.sections["situation"] == "At dinner with friends."
+    assert entry.sections["balanced_thought"] == "I was quiet, not boring."
+    # Path + ID printed on save, exit 0.
+    assert "saved" in result.output
+    assert str(files[0]) in result.output
+    assert re.sub(r"^(\d{4})(\d{2})(\d{2})-(\d{6})", r"\1-\2-\3-\4", entry.id) in result.output
+
+
+def test_new_interactive_n_discards_exit_0_and_writes_nothing(entries, monkeypatch) -> None:
+    _stub_flow_prompts(monkeypatch, FLOW_ANSWERS, ["n"])
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 0
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_e_opens_editor_then_reasks_and_saves(entries, monkeypatch) -> None:
+    _stub_flow_prompts(monkeypatch, FLOW_ANSWERS, ["e", "y"])
+    edits: list[str] = []
+
+    def fake_edit_text(text: str) -> str:
+        edits.append(text)
+        return text.replace("I was quiet, not boring.", "Edited in review.")
+
+    monkeypatch.setattr(prompts, "edit_text", fake_edit_text)
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 0
+    assert len(edits) == 1  # editor opened exactly once, then the prompt re-asked
+    (path,) = entries.glob("*.md")
+    saved = models.parse(path.read_text(encoding="utf-8"))
+    assert saved.sections["balanced_thought"] == "Edited in review."
+
+
+def test_new_interactive_ctrl_c_during_flow_exits_130_no_file(entries, monkeypatch) -> None:
+    def abort(question: str, hint: str | None = None, multiline: bool = False) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(prompts, "ask", abort)
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 130
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_ctrl_c_at_title_prompt_exits_130(entries, monkeypatch) -> None:
+    def abort() -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(prompts, "ask_title", abort)
+    result = runner.invoke(app, ["new"])
+    assert result.exit_code == 130
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_ctrl_c_at_review_exits_130_no_file(entries, monkeypatch) -> None:
+    monkeypatch.setattr(prompts, "ask", _canned_ask(FLOW_ANSWERS))
+
+    def abort(_prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(prompts, "review", abort)
+    result = runner.invoke(app, ["new", "My evening"])
+    assert result.exit_code == 130
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_unknown_flow_name_exits_2_with_error(entries) -> None:
+    result = runner.invoke(app, ["new", "My evening", "--flow", "no_such_flow"])
+    assert result.exit_code == 2
+    assert "no_such_flow" in result.output
+    assert list(entries.glob("*.md")) == []
+
+
+def test_new_interactive_flow_option_selects_user_flow_overriding_packaged(
+    entries, monkeypatch, tmp_path
+) -> None:
+    user_flows = tmp_path / "flows"
+    user_flows.mkdir()
+    (user_flows / "mini.toml").write_text(
+        '[[section]]\nkey = "situation"\nquestion = "What happened?"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(flow, "user_flows_dir", lambda: user_flows)
+    _stub_flow_prompts(monkeypatch, ["Just this."], ["y"])
+    result = runner.invoke(app, ["new", "Mini", "--flow", "mini"])
+    assert result.exit_code == 0
+    (path,) = entries.glob("*.md")
+    entry = models.parse(path.read_text(encoding="utf-8"))
+    assert entry.flow == "mini"
+    assert entry.sections == {"situation": "Just this."}
 
 
 def test_new_full_creates_file_with_empty_template(entries, monkeypatch) -> None:

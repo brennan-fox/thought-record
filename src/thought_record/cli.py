@@ -3,7 +3,7 @@ import re
 import typer
 
 import thought_record
-from thought_record import models, prompts, storage
+from thought_record import flow, models, prompts, storage
 
 app = typer.Typer()
 
@@ -38,11 +38,21 @@ def new(
     full: bool = typer.Option(
         False, "--full", help="Assemble the empty template and open it in the editor."
     ),
+    flow_name: str = typer.Option(
+        "thought_record",
+        "--flow",
+        help="Flow to run (default: the packaged thought_record flow; "
+        "~/.thought-record/flows/NAME.toml overrides it).",
+    ),
 ) -> None:
-    """Create a new entry (v0.1: only --full is implemented)."""
-    if not full:
-        typer.echo("interactive `new` lands in v0.2 — use `thought-record new --full`", err=True)
-        raise typer.Exit(1)
+    """Create a new entry: interactive Q&A flow, or --full for the editor template."""
+    if full:
+        _new_full(title)
+        return
+    _new_interactive(title, flow_name)
+
+
+def _new_full(title: str | None) -> None:
     try:
         prompts.resolve_editor()
     except prompts.EditorNotFoundError as exc:
@@ -63,6 +73,47 @@ def new(
     if code != 0:
         raise typer.Exit(code)
     typer.echo(f"saved {_display_id(entry.id)}  {path}")
+
+
+def _new_interactive(title: str | None, flow_name: str) -> None:
+    """Interactive flow: title prompt, runner, review + save prompt (SPEC.md §5–§6)."""
+    try:
+        resolved = flow.resolve_flow(flow_name)
+    except (flow.FlowNotFoundError, flow.FlowValidationError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    try:
+        if title is None:
+            title = prompts.ask_title()
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    saved: list[models.Entry] = []
+
+    def save(new_title: str, sections: dict[str, str]) -> models.Entry:
+        entry = storage.create_entry(new_title, sections, flow=resolved.name)
+        saved.append(entry)
+        return entry
+
+    try:
+        code = flow.run_flow(
+            resolved,
+            title=title,
+            ask=prompts.ask,
+            print_fn=typer.echo,
+            review=prompts.review,
+            edit_text=prompts.edit_text,
+            save=save,
+        )
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None  # SPEC.md §5: Ctrl-C aborts, nothing written
+    except prompts.EditorNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    if code != 0:
+        raise typer.Exit(code)
+    if saved:
+        entry = saved[0]
+        typer.echo(f"saved {_display_id(entry.id)}  {storage.entry_path(entry.id)}")
 
 
 @app.command()
