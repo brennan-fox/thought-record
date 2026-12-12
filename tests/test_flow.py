@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 
 from thought_record import prompts
-from thought_record.flow import Flow, FlowValidationError, Section, load_flow, run_flow
+from thought_record.flow import (
+    Flow,
+    FlowNotFoundError,
+    FlowValidationError,
+    Section,
+    load_flow,
+    resolve_flow,
+    run_flow,
+)
 from thought_record.models import Entry
 
 EXPECTED_SECTION_ORDER = [
@@ -228,7 +236,6 @@ def test_run_flow_maps_sections_into_assembled_markdown() -> None:
     assert any("## Situation" in line for line in printed)
     assert any("## Emotions (0-100)" in line for line in printed)
     assert any("## Balanced thought" in line for line in printed)
-    assert any("saved 20260714-143022" in line for line in printed)
 
 
 def test_run_flow_skip_on_empty_leaves_section_blank_and_continues() -> None:
@@ -470,3 +477,33 @@ def test_ask_multiline_ctrl_c_raises_keyboard_interrupt(monkeypatch) -> None:
     _patch_questionary_text(monkeypatch, ["line one", None])
     with pytest.raises(KeyboardInterrupt):
         prompts.ask("What happened?", None, True)
+
+
+# ---------------------------------------------------------------------------
+# resolve_flow() — name resolution: user flows dir overrides packaged (issue #12)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_flow_finds_packaged_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("thought_record.flow.user_flows_dir", lambda: tmp_path / "empty")
+    flow = resolve_flow("thought_record")
+    assert flow.name == "thought_record"
+    assert [s.key for s in flow.sections] == EXPECTED_SECTION_ORDER
+
+
+def test_resolve_flow_user_flow_overrides_packaged(monkeypatch, tmp_path) -> None:
+    user_flows = tmp_path / "flows"
+    user_flows.mkdir()
+    (user_flows / "thought_record.toml").write_text(
+        '[[section]]\nkey = "situation"\nquestion = "Custom question?"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr("thought_record.flow.user_flows_dir", lambda: user_flows)
+    flow = resolve_flow("thought_record")
+    assert [s.key for s in flow.sections] == ["situation"]
+    assert flow.sections[0].question == "Custom question?"
+
+
+def test_resolve_flow_unknown_name_raises(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("thought_record.flow.user_flows_dir", lambda: tmp_path / "empty")
+    with pytest.raises(FlowNotFoundError, match="no_such_flow"):
+        resolve_flow("no_such_flow")

@@ -10,6 +10,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime
+from importlib.resources import files
 from pathlib import Path
 from typing import Callable
 
@@ -22,6 +23,31 @@ _SNAKE_CASE = re.compile(r"[a-z][a-z0-9_]*")
 
 class FlowValidationError(ValueError):
     """Raised when a flow TOML file fails schema validation."""
+
+
+class FlowNotFoundError(Exception):
+    """No flow with the given name in the user flows dir or the packaged flows."""
+
+
+def user_flows_dir() -> Path:
+    """User flow directory: ~/.thought-record/flows/ (SPEC.md §4)."""
+    return Path.home() / ".thought-record" / "flows"
+
+
+def packaged_flows_dir() -> Path:
+    """Directory of the flow TOML files shipped inside the package."""
+    return Path(str(files("thought_record") / "flows"))
+
+
+def resolve_flow(name: str) -> Flow:
+    """Resolve a flow by name: user flows override the packaged defaults (SPEC.md §5)."""
+    for directory in (user_flows_dir(), packaged_flows_dir()):
+        path = directory / f"{name}.toml"
+        if path.is_file():
+            return load_flow(path)
+    raise FlowNotFoundError(
+        f"no flow named {name!r} (looked in {user_flows_dir()} and {packaged_flows_dir()})"
+    )
 
 
 @dataclass
@@ -138,8 +164,7 @@ def run_flow(
     while True:
         choice = review("Save this entry? [Y/n/e]").strip().lower()
         if choice in ("", "y"):
-            entry = save(title, sections)
-            print_fn(f"saved {entry.id}")
+            save(title, sections)
             return 0
         if choice == "n":
             return 0
