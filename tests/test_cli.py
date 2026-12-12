@@ -520,3 +520,161 @@ def test_edit_abort_exits_130_and_leaves_file_unchanged(entries, monkeypatch) ->
     result = runner.invoke(app, ["edit", entry.id])
     assert result.exit_code == 130
     assert path.read_text(encoding="utf-8") == before
+
+
+# ---------------------------------------------------------------------------
+# `continue <id>` — resume a saved entry, re-ask only blank sections (issue #14)
+# ---------------------------------------------------------------------------
+
+
+def _partial_sections() -> dict[str, str]:
+    """An entry with three blank sections (automatic_thoughts, evidence_for, balanced_thought)."""
+    return {
+        "situation": "At dinner with friends.",
+        "automatic_thoughts": "",
+        "emotions": "Sadness 70",
+        "evidence_for": "",
+        "evidence_against": "They asked me questions.",
+        "balanced_thought": "",
+    }
+
+
+def _recording_ask(monkeypatch, answers: list[str]) -> list[str]:
+    """Canned ask that records each question it was asked; returns the list."""
+    asked: list[str] = []
+    it = iter(answers)
+
+    def ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
+        asked.append(question)
+        return next(it)
+
+    monkeypatch.setattr(prompts, "ask", ask)
+    return asked
+
+
+def test_continue_reasks_only_blank_sections_in_flow_order_and_saves(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    asked = _recording_ask(
+        monkeypatch, ["Everyone thinks I'm boring.", "I spoke little.", "I was quiet, not boring."]
+    )
+    monkeypatch.setattr(prompts, "review", lambda _prompt: "y")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 0
+    # Only the three blank sections were asked, in flow order.
+    assert asked == [
+        "What went through your mind at that moment?",
+        "What facts or experiences support this thought?",
+        "Given all of the above, what would a more balanced thought be?",
+    ]
+    # Assembled entry shown before the review prompt, then saved.
+    assert "## Automatic thoughts" in result.output
+    assert "Everyone thinks I'm boring." in result.output
+    assert "saved" in result.output
+    saved = models.parse((entries / f"{entry.id}-my-evening.md").read_text(encoding="utf-8"))
+    assert saved.sections["automatic_thoughts"] == "Everyone thinks I'm boring."
+    assert saved.sections["evidence_for"] == "I spoke little."
+    assert saved.sections["balanced_thought"] == "I was quiet, not boring."
+    # Pre-filled sections were not overwritten.
+    assert saved.sections["situation"] == "At dinner with friends."
+    assert saved.sections["emotions"] == "Sadness 70"
+    assert saved.sections["evidence_against"] == "They asked me questions."
+
+
+def test_continue_resolves_unique_prefix(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    _recording_ask(monkeypatch, ["a", "b", "c"])
+    monkeypatch.setattr(prompts, "review", lambda _prompt: "y")
+    result = runner.invoke(app, ["continue", "20260714-1430"])
+    assert result.exit_code == 0
+    saved = models.parse((entries / f"{entry.id}-my-evening.md").read_text(encoding="utf-8"))
+    assert saved.sections["automatic_thoughts"] == "a"
+    assert saved.sections["evidence_for"] == "b"
+    assert saved.sections["balanced_thought"] == "c"
+
+
+def test_continue_save_bumps_updated_only_and_created_unchanged(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    _recording_ask(monkeypatch, ["a", "b", "c"])
+    monkeypatch.setattr(prompts, "review", lambda _prompt: "y")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 0
+    saved = models.parse((entries / f"{entry.id}-my-evening.md").read_text(encoding="utf-8"))
+    assert saved.created == datetime(2026, 7, 14, 14, 30, 22)
+    assert saved.updated > saved.created
+
+
+def test_continue_not_found_exits_1(entries) -> None:
+    create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    result = runner.invoke(app, ["continue", "19990101-000000"])
+    assert result.exit_code == 1
+    assert "no entry" in result.output.lower()
+
+
+def test_continue_ambiguous_exits_1(entries) -> None:
+    now = datetime(2026, 7, 14, 14, 30, 22)
+    create_entry("One", _sections(), now=now)
+    create_entry("Two", _sections(), now=now)
+    result = runner.invoke(app, ["continue", "20260714-143022"])
+    assert result.exit_code == 1
+    assert "ambiguous" in result.output.lower()
+
+
+def test_continue_no_blank_sections_exits_0_and_leaves_file_untouched(entries, monkeypatch) -> None:
+    entry = create_entry("My evening", _sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+
+    def fail_ask(question: str, hint: str | None = None, multiline: bool = False) -> str:
+        raise AssertionError("ask must not be called when nothing is blank")
+
+    monkeypatch.setattr(prompts, "ask", fail_ask)
+    path = entries / f"{entry.id}-my-evening.md"
+    before = path.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 0
+    assert "no blank sections" in result.output
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_continue_ctrl_c_during_flow_exits_130_and_leaves_file_unchanged(
+    entries, monkeypatch
+) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+
+    def abort(question: str, hint: str | None = None, multiline: bool = False) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(prompts, "ask", abort)
+    path = entries / f"{entry.id}-my-evening.md"
+    before = path.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 130
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_continue_ctrl_c_at_review_exits_130_and_leaves_file_unchanged(
+    entries, monkeypatch
+) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    _recording_ask(monkeypatch, ["a", "b", "c"])
+
+    def abort(_prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(prompts, "review", abort)
+    path = entries / f"{entry.id}-my-evening.md"
+    before = path.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 130
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_continue_n_at_review_discards_exit_0_and_leaves_file_unchanged(
+    entries, monkeypatch
+) -> None:
+    entry = create_entry("My evening", _partial_sections(), now=datetime(2026, 7, 14, 14, 30, 22))
+    _recording_ask(monkeypatch, ["a", "b", "c"])
+    monkeypatch.setattr(prompts, "review", lambda _prompt: "n")
+    path = entries / f"{entry.id}-my-evening.md"
+    before = path.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["continue", entry.id])
+    assert result.exit_code == 0
+    assert path.read_text(encoding="utf-8") == before

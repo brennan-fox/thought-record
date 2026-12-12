@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `thought-record continue <id>`: resolves a full ID or unique prefix, re-asks only the sections left blank in the saved entry (in flow order), pre-fills the answered ones, then shows the assembled entry with the `Save this entry? [Y/n/e]` review prompt; saving bumps `updated` while `created` stays unchanged; no blank sections prints "no blank sections" and exits 0 untouched; not-found/ambiguous IDs exit 1, Ctrl-C exits 130 with the file untouched
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

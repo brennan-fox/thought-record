@@ -593,3 +593,115 @@ def test_resolve_flow_unknown_name_raises(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("thought_record.flow.user_flows_dir", lambda: tmp_path / "empty")
     with pytest.raises(FlowNotFoundError, match="no_such_flow"):
         resolve_flow("no_such_flow")
+
+
+# ---------------------------------------------------------------------------
+# run_flow() with prefilled sections — `continue <id>` subset runner (issue #14)
+# ---------------------------------------------------------------------------
+
+
+def _run_flow_with_prefilled(prefilled: dict[str, str], answers: list[str]):
+    """Run the 3-section flow with pre-filled answers; record asked questions."""
+    flow = _make_flow()
+    asked: list[str] = []
+    it = iter(answers)
+
+    def ask(question: str, hint: str | None, multiline: bool) -> str:
+        asked.append(question)
+        return next(it)
+
+    printed, print_fn = _capture_print()
+    saved: list[dict[str, str]] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(sections)
+        return Entry(
+            id="x",
+            title=title,
+            created=datetime(2026, 7, 14),
+            updated=datetime(2026, 7, 14),
+            sections=sections,
+        )
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "y",
+        edit_text=lambda t: t,
+        save=save,
+        prefilled=prefilled,
+    )
+    return code, asked, saved, printed
+
+
+def test_run_flow_prefilled_keeps_answered_sections_and_asks_only_blanks_in_order() -> None:
+    code, asked, saved, _ = _run_flow_with_prefilled(
+        {"situation": "At the store.", "emotions": "", "balanced_thought": "Maybe fine."},
+        ["Anxious 60"],
+    )
+    assert code == 0
+    # Only the blank emotions section was asked; answered ones were not re-asked.
+    assert asked == ["How do you feel?"]
+    assert saved[0] == {
+        "situation": "At the store.",
+        "emotions": "Anxious 60",
+        "balanced_thought": "Maybe fine.",
+    }
+
+
+def test_run_flow_prefilled_missing_flow_key_is_asked() -> None:
+    code, asked, saved, _ = _run_flow_with_prefilled(
+        {"situation": "At the store."}, ["Anxious 60", "Maybe fine."]
+    )
+    assert code == 0
+    assert asked == ["How do you feel?", "Balanced?"]
+    assert saved[0]["emotions"] == "Anxious 60"
+    assert saved[0]["balanced_thought"] == "Maybe fine."
+
+
+def test_run_flow_prefilled_whitespace_only_counts_as_blank() -> None:
+    code, asked, saved, _ = _run_flow_with_prefilled(
+        {"situation": "  \n "}, ["At the store.", "Anxious 60", "OK."]
+    )
+    assert code == 0
+    assert asked == ["What happened?", "How do you feel?", "Balanced?"]
+    assert saved[0]["situation"] == "At the store."
+
+
+def test_run_flow_prefilled_preserves_sections_not_in_flow() -> None:
+    code, asked, saved, _ = _run_flow_with_prefilled(
+        {"situation": "S", "emotions": "E", "balanced_thought": "B", "extra": "keep me"}, []
+    )
+    assert code == 0
+    assert asked == []
+    assert saved[0]["extra"] == "keep me"
+
+
+def test_run_flow_prefilled_abort_writes_nothing() -> None:
+    flow = _make_flow()
+
+    def ask(question: str, hint: str | None, multiline: bool) -> str:
+        raise KeyboardInterrupt
+
+    printed, print_fn = _capture_print()
+    saved: list[object] = []
+
+    def save(title: str, sections: dict[str, str]) -> Entry:
+        saved.append(title)
+        raise AssertionError("save should not be called on abort")
+
+    code = run_flow(
+        flow,
+        title="T",
+        ask=ask,
+        print_fn=print_fn,
+        review=lambda _p: "y",
+        edit_text=lambda t: t,
+        save=save,
+        prefilled={"situation": "already answered"},
+    )
+    assert code == 130
+    assert saved == []
+    assert printed == []

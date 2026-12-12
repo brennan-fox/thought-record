@@ -140,6 +140,7 @@ def run_flow(
     review: Callable[[str], str],
     edit_text: Callable[[str], str],
     save: Callable[[str, dict[str, str]], Entry],
+    prefilled: dict[str, str] | None = None,
 ) -> int:
     """Run the interactive flow (SPEC.md §6 runner semantics).
 
@@ -148,11 +149,18 @@ def run_flow(
     nothing written. After the last section the §4 Markdown entry is assembled
     and displayed, then the review loop runs until save or discard.
 
+    ``prefilled`` seeds the section map (used by ``continue``): sections with a
+    non-blank pre-filled answer are kept as-is and never re-asked; only blank
+    or missing sections are asked, in flow order.
+
     Returns the exit code: 0 on save/discard, 130 on abort.
     """
-    sections: dict[str, str] = {}
+    sections: dict[str, str] = dict(prefilled) if prefilled else {}
     try:
         for section in flow.sections:
+            existing = sections.get(section.key, "")
+            if existing.strip():
+                continue
             answer = ask(section.question, section.hint, section.multiline)
             sections[section.key] = answer if answer else ""
     except KeyboardInterrupt:
