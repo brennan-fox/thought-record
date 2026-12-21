@@ -87,6 +87,7 @@ def _new_interactive(title: str | None, flow_name: str) -> None:
             title = prompts.ask_title()
     except KeyboardInterrupt:
         raise typer.Exit(130) from None
+    prompts.reset_llm_state()
     saved: list[models.Entry] = []
 
     def save(new_title: str, sections: dict[str, str]) -> models.Entry:
@@ -172,6 +173,7 @@ def continue_cmd(
     if not todo:
         typer.echo("no blank sections")
         raise typer.Exit(0)
+    prompts.reset_llm_state()
     saved: list[models.Entry] = []
 
     def save(title: str, sections: dict[str, str]) -> models.Entry:
